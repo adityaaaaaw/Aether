@@ -2,8 +2,6 @@ from fastapi.testclient import TestClient
 
 from backend.main import create_app
 
-DEMO_HEADERS = {"X-Aether-Demo": "true"}
-
 
 def test_health_and_fallback_mode(monkeypatch):
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
@@ -26,7 +24,6 @@ def test_ai_analyze_incident_validation_and_fallback(monkeypatch):
 
     bad = client.post(
         "/api/ai/analyze-incident",
-        headers=DEMO_HEADERS,
         json={
             "title": "A",
             "locationName": "Bay",
@@ -39,7 +36,6 @@ def test_ai_analyze_incident_validation_and_fallback(monkeypatch):
 
     good = client.post(
         "/api/ai/analyze-incident",
-        headers=DEMO_HEADERS,
         json={
             "title": "Eastshore Flood Surge",
             "locationName": "Eastshore Basin",
@@ -60,7 +56,6 @@ def test_route_endpoint_astar():
 
     res = client.post(
         "/api/route",
-        headers=DEMO_HEADERS,
         json={
             "origin": {"lat": 37.8044, "lng": -122.2712},
             "destination": {"lat": 37.7793, "lng": -122.4193},
@@ -78,7 +73,6 @@ def test_orchestrate_invalid_payload_returns_422():
     client = TestClient(app)
     res = client.post(
         "/api/orchestrate",
-        headers=DEMO_HEADERS,
         json={
             "incident": {
                 "title": "X",
@@ -111,7 +105,6 @@ def test_gemini_429_rate_limit_falls_back_gracefully(monkeypatch):
 
     res = client.post(
         "/api/ai/analyze-incident",
-        headers=DEMO_HEADERS,
         json={
             "title": "Harbor Surge",
             "locationName": "Harbor",
@@ -164,7 +157,6 @@ def test_gemini_valid_structured_response_when_configured(monkeypatch):
 
     res = client.post(
         "/api/ai/analyze-incident",
-        headers=DEMO_HEADERS,
         json={
             "title": "Eastshore Levee Breach",
             "locationName": "Eastshore",
@@ -197,7 +189,6 @@ def test_gemini_invalid_credentials_falls_back_cleanly(monkeypatch):
 
     res = client.post(
         "/api/ai/analyze-incident",
-        headers=DEMO_HEADERS,
         json={
             "title": "Quake Triage",
             "locationName": "Civic",

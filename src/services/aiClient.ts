@@ -1,4 +1,3 @@
-import { getAuthHeaders } from './authTokenStore';
 import type {
   BlockedCorridor,
   DisasterType,
@@ -98,7 +97,7 @@ export async function requestIncidentAiAnalysis(payload: {
 
     const res = await fetch(`${API_BASE}/api/ai/analyze-incident`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
       signal: controller.signal,
     });
@@ -141,7 +140,7 @@ export async function requestBackendOrchestration(params: {
 
     const res = await fetch(`${API_BASE}/api/orchestrate`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         incident: {
           id: params.incident.id,
@@ -202,7 +201,7 @@ export async function requestBackendRoute(params: {
     const timer = setTimeout(() => controller.abort(), 4000);
     const res = await fetch(`${API_BASE}/api/route`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         origin: params.origin,
         destination: params.destination,
@@ -229,10 +228,7 @@ export async function fetchPersistedState(): Promise<PersistedStateResponse | nu
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 3000);
-    const res = await fetch(`${API_BASE}/api/state`, {
-      headers: { ...getAuthHeaders() },
-      signal: controller.signal,
-    });
+    const res = await fetch(`${API_BASE}/api/state`, { signal: controller.signal });
     clearTimeout(timer);
     if (!res.ok) return null;
     return (await res.json()) as PersistedStateResponse;
@@ -243,10 +239,7 @@ export async function fetchPersistedState(): Promise<PersistedStateResponse | nu
 
 export async function resetPersistedState(): Promise<void> {
   try {
-    await fetch(`${API_BASE}/api/state/reset`, {
-      method: 'POST',
-      headers: { ...getAuthHeaders() },
-    });
+    await fetch(`${API_BASE}/api/state/reset`, { method: 'POST' });
   } catch {
     // Ignore when backend is offline
   }

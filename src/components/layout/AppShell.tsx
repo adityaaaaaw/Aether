@@ -1,9 +1,8 @@
 import React, { useState } from 'react';
-import { NavLink, Link, useNavigate } from 'react-router-dom';
-import { Menu, X, Play, Pause, Radio, LogOut } from 'lucide-react';
+import { NavLink, Link } from 'react-router-dom';
+import { Menu, X, Play, Pause, Radio } from 'lucide-react';
 import { Logo } from '../brand/Logo';
 import { useResqnet } from '../../context/useResqnet';
-import { useAuth } from '../../context/useAuth';
 
 const NAV_ITEMS = [
   { to: '/command', label: 'Command' },
@@ -19,13 +18,6 @@ const NAV_ITEMS = [
 export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [mobileOpen, setMobileOpen] = useState(false);
   const { simulation, backendMode, pauseSimulation, resumeSimulation } = useResqnet();
-  const { user, isDemoMode, logout } = useAuth();
-  const navigate = useNavigate();
-
-  const handleLogout = async () => {
-    await logout();
-    navigate('/login', { replace: true });
-  };
 
   return (
     <div className="min-h-screen bg-transparent text-[#121417] flex flex-col">
@@ -111,47 +103,6 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               </Link>
             )}
 
-            {/* Operator Account Section */}
-            <div className="hidden md:flex items-center gap-2.5 pl-2 border-l border-white/15">
-              {user ? (
-                <div className="flex items-center gap-2">
-                  {user.photoURL ? (
-                    <img
-                      src={user.photoURL}
-                      alt={user.displayName}
-                      className="w-7 h-7 rounded-full border border-white/30 object-cover"
-                    />
-                  ) : (
-                    <span className="w-7 h-7 rounded-full bg-[#1B4DFF] text-white text-xs font-semibold flex items-center justify-center">
-                      {user.displayName.slice(0, 1).toUpperCase()}
-                    </span>
-                  )}
-                  <div className="hidden xl:flex flex-col leading-tight">
-                    <span className="text-xs font-medium text-white max-w-[130px] truncate">
-                      {user.displayName}
-                    </span>
-                    <span className="text-[10px] text-white/60 max-w-[130px] truncate">
-                      {user.email}
-                    </span>
-                  </div>
-                </div>
-              ) : isDemoMode ? (
-                <span className="text-[11px] font-mono-tech px-2.5 py-1 rounded-full bg-white/10 border border-white/15 text-white/85">
-                  EVALUATOR DEMO
-                </span>
-              ) : null}
-
-              <button
-                type="button"
-                onClick={handleLogout}
-                title="Sign out"
-                aria-label="Sign out"
-                className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
             <button
               type="button"
               onClick={() => setMobileOpen((o) => !o)}
@@ -182,28 +133,6 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 {item.label}
               </NavLink>
             ))}
-            <div className="pt-2 mt-2 border-t border-[#E6E4DE] flex items-center justify-between px-3 py-2">
-              <div className="text-xs text-[#121417]">
-                {user ? (
-                  <div>
-                    <div className="font-semibold">{user.displayName}</div>
-                    <div className="text-[11px] text-[#525866]">{user.email}</div>
-                  </div>
-                ) : (
-                  <span className="font-mono-tech text-[11px] text-[#1B4DFF] font-semibold">
-                    EVALUATOR DEMO
-                  </span>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={handleLogout}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#121417] text-white text-xs font-medium"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                Sign out
-              </button>
-            </div>
           </div>
         )}
       </header>
