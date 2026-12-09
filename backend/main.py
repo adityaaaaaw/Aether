@@ -4,11 +4,12 @@ from collections import defaultdict
 from typing import Dict, List
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from .ai_service import analyze_incident_with_gemini
+from .auth import AuthenticatedOperator, is_evaluator_demo_allowed, require_operator_auth
 from .db import get_database_adapter
 from .models import IncidentInput, OrchestrateRequest, RouteRequest
 from .orchestrator import run_orchestration
@@ -21,7 +22,7 @@ load_dotenv()
 def create_app() -> FastAPI:
     app = FastAPI(
         title="AETHER Autonomous Relief Swarm API",
-        description="₹0 Open-Source FastAPI + Asyncio Multi-Agent Backend",
+        description="₹0 Open-Source FastAPI + Asyncio Multi-Agent Backend (Vercel Ready)",
         version="1.0.0",
     )
 
@@ -36,11 +37,11 @@ def create_app() -> FastAPI:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=allowed_origins,
-        allow_methods=["GET", "POST"],
-        allow_headers=["Content-Type"],
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["Content-Type", "Authorization", "X-Aether-Demo"],
     )
 
-    # Lightweight sliding-window rate limiter (60 req/min/IP)
+    # Lightweight per-isolate sliding-window rate limiter (60 req/min/IP)
     rate_buckets: Dict[str, List[float]] = defaultdict(list)
 
     @app.middleware("http")
@@ -67,10 +68,14 @@ def create_app() -> FastAPI:
     @app.get("/api/health")
     async def health():
         gemini_configured = bool(os.getenv("GEMINI_API_KEY", "").strip())
+        firebase_configured = bool(os.getenv("FIREBASE_PROJECT_ID", "").strip())
         return {
             "status": "ok",
             "service": "aether-fastapi",
+            "runtime": "render-web-service" if os.getenv("RENDER") == "true" else "local-uvicorn",
             "geminiConfigured": gemini_configured,
+            "firebaseAuthConfigured": firebase_configured,
+            "evaluatorDemoAllowed": is_evaluator_demo_allowed(),
             "mode": "gemini" if gemini_configured else "deterministic-fallback",
             "database": db.backend_name,
             "routing": os.getenv("ROUTING_PROVIDER", "astar"),
@@ -78,15 +83,24 @@ def create_app() -> FastAPI:
         }
 
     @app.post("/api/ai/analyze-incident")
-    async def ai_analyze_incident(incident: IncidentInput):
+    async def ai_analyze_incident(
+        incident: IncidentInput,
+        _operator: AuthenticatedOperator = Depends(require_operator_auth),
+    ):
         return await analyze_incident_with_gemini(incident)
 
     @app.post("/api/orchestrate")
-    async def orchestrate(req: OrchestrateRequest):
-        return await run_orchestration(req, db)
+    async def orchestrate(
+        req: OrchestrateRequest,
+        operator: AuthenticatedOperator = Depends(require_operator_auth),
+    ):
+        return await run_orchestration(req, db, id_token=operator.raw_token)
 
     @app.post("/api/route")
-    async def calculate_route(req: RouteRequest):
+    async def calculate_route(
+        req: RouteRequest,
+        _operator: AuthenticatedOperator = Depends(require_operator_auth),
+    ):
         return find_safe_route(
             req.origin,
             req.destination,
@@ -102,12 +116,16 @@ def create_app() -> FastAPI:
         return await fetch_weather_for_coordinates(lat, lng)
 
     @app.get("/api/state")
-    async def persisted_state():
-        return await db.get_state()
+    async def persisted_state(
+        operator: AuthenticatedOperator = Depends(require_operator_auth),
+    ):
+        return await db.get_state(id_token=operator.raw_token)
 
     @app.post("/api/state/reset")
-    async def reset_persisted_state():
-        await db.reset_state()
+    async def reset_persisted_state(
+        operator: AuthenticatedOperator = Depends(require_operator_auth),
+    ):
+        await db.reset_state(id_token=operator.raw_token)
         return {"status": "reset", "database": db.backend_name}
 
     @app.exception_handler(Exception)

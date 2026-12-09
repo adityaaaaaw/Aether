@@ -188,7 +188,7 @@ async def fleet_and_routing_agent(
 
 
 async def run_orchestration(
-    req: OrchestrateRequest, db: DatabaseAdapter
+    req: OrchestrateRequest, db: DatabaseAdapter, id_token: str | None = None
 ) -> OrchestrateResponse:
     now_str = datetime.now(timezone.utc).strftime("%H:%M:%S")
 
@@ -265,11 +265,11 @@ async def run_orchestration(
 
     # Stage 5: Persist full operational state to Database Adapter (Firestore Spark or Local JSON)
     await asyncio.gather(
-        db.save_incident(req.incident.model_dump()),
-        db.save_warehouses([w.model_dump() for w in req.warehouses]),
-        db.save_vehicles([v.model_dump() for v in req.vehicles]),
-        db.save_decision_logs([d.model_dump() for d in decisions]),
-        db.save_deliveries([a.model_dump() for a in assignments]),
+        db.save_incident(req.incident.model_dump(), id_token=id_token),
+        db.save_warehouses([w.model_dump() for w in req.warehouses], id_token=id_token),
+        db.save_vehicles([v.model_dump() for v in req.vehicles], id_token=id_token),
+        db.save_decision_logs([d.model_dump() for d in decisions], id_token=id_token),
+        db.save_deliveries([a.model_dump() for a in assignments], id_token=id_token),
     )
 
     return OrchestrateResponse(
