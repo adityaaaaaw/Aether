@@ -145,3 +145,50 @@ class OrchestrateResponse(BaseModel):
     messages: list[AgentMessage]
     decisions: list[DecisionLog]
     persistedTo: Literal["firestore", "local-json"]
+
+
+class ActiveDeliveryInput(BaseModel):
+    id: str
+    incidentId: str
+    warehouseId: str
+    vehicleId: str
+    progressPct: float = Field(0, ge=0, le=100)
+    status: Literal["queued", "dispatched", "in_transit", "delivered"] = "in_transit"
+
+
+class JointOrchestrateRequest(BaseModel):
+    incidents: list[IncidentInput] = Field(..., min_length=1)
+    warehouses: list[WarehouseInput] = Field(default_factory=list)
+    vehicles: list[VehicleInput] = Field(default_factory=list)
+    blockedCorridors: list[BlockedCorridorInput] = Field(default_factory=list)
+    existingDeliveries: list[ActiveDeliveryInput] = Field(default_factory=list)
+    routingProvider: RoutingProvider = "astar"
+    reoptimizationTrigger: Optional[str] = Field(default=None, max_length=64)
+    includeWeather: bool = False
+
+
+class IncidentOptimizationPlan(BaseModel):
+    incidentId: str
+    title: str
+    assessedSeverity: SeverityLevel
+    priorityScore: int
+    priorityRank: int
+    priorityRationale: str
+    requirements: ReliefRequirement
+    allocated: ReliefRequirement
+    unmetDemand: ReliefRequirement
+    assignments: list[FleetAssignment]
+    constraintsApplied: list[str]
+
+
+class JointOrchestrateResponse(BaseModel):
+    plans: list[IncidentOptimizationPlan]
+    updatedWarehouses: list[WarehouseInput]
+    updatedVehicles: list[VehicleInput]
+    totalUnmetDemand: ReliefRequirement
+    reoptimized: bool
+    reoptimizationReason: Optional[str] = None
+    preservedDeliveryIds: list[str] = Field(default_factory=list)
+    messages: list[AgentMessage]
+    decisions: list[DecisionLog]
+    persistedTo: Literal["firestore", "local-json"]

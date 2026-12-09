@@ -10,7 +10,8 @@ from fastapi.responses import JSONResponse
 
 from .ai_service import analyze_incident_with_gemini
 from .db import get_database_adapter
-from .models import IncidentInput, OrchestrateRequest, RouteRequest
+from .joint_optimizer import run_joint_orchestration
+from .models import IncidentInput, JointOrchestrateRequest, OrchestrateRequest, RouteRequest
 from .orchestrator import run_orchestration
 from .routing import find_safe_route
 from .weather import fetch_weather_for_coordinates
@@ -84,6 +85,10 @@ def create_app() -> FastAPI:
     @app.post("/api/orchestrate")
     async def orchestrate(req: OrchestrateRequest):
         return await run_orchestration(req, db)
+
+    @app.post("/api/orchestrate/joint")
+    async def orchestrate_joint(req: JointOrchestrateRequest):
+        return await run_joint_orchestration(req, db)
 
     @app.post("/api/route")
     async def calculate_route(req: RouteRequest):

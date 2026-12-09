@@ -1,4 +1,5 @@
 import { createContext, useContext } from 'react';
+import type { JointIncidentPlan } from '../services/aiClient';
 import type {
   ActivityEvent,
   AgentMessage,
@@ -40,6 +41,7 @@ export interface ResqnetContextValue {
   blockedCorridors: BlockedCorridor[];
   decisionExplanations: DecisionExplanation[];
   pendingApprovals: PendingApproval[];
+  jointPlans: JointIncidentPlan[];
   simulation: SimulationState;
   backendMode: 'fastapi' | 'offline-fallback' | 'checking';
   startSimulation: (scenario: DisasterType | 'multi_flood') => void;

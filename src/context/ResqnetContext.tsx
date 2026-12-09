@@ -22,7 +22,9 @@ import {
   fetchPersistedState,
   requestBackendOrchestration,
   requestBackendRoute,
+  requestJointOrchestration,
   resetPersistedState,
+  type JointIncidentPlan,
 } from '../services/aiClient';
 import type {
   ActivityEvent,
@@ -80,6 +82,7 @@ export const ResqnetProvider: React.FC<{ children: React.ReactNode }> = ({ child
     },
   ]);
   const [pendingApprovals, setPendingApprovals] = useState<PendingApproval[]>([]);
+  const [jointPlans, setJointPlans] = useState<JointIncidentPlan[]>([]);
   const [backendMode, setBackendMode] = useState<'fastapi' | 'offline-fallback' | 'checking'>(
     'checking'
   );
@@ -767,6 +770,7 @@ export const ResqnetProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setActivities(INITIAL_ACTIVITIES);
     setBlockedCorridors([]);
     setPendingApprovals([]);
+    setJointPlans([]);
     setSimulation({
       isRunning: false,
       isPaused: false,
@@ -1007,80 +1011,88 @@ export const ResqnetProvider: React.FC<{ children: React.ReactNode }> = ({ child
           dispatchInFlightRef.current = true;
           void (async () => {
             try {
-              const availablePool = [...curVehicles];
               const newDeliveries: Delivery[] = [];
               const assignedVehMap: Record<string, { delId: string; pos: LatLng }> = {};
               let usedOfflineFallback = false;
 
-              for (const simInc of simIncidents) {
-                const backendRes = await requestBackendOrchestration({
-                  incident: simInc,
-                  warehouses: curWarehouses,
-                  vehicles: availablePool,
-                  blockedCorridors: curBlocked,
-                });
+              // Primary path: Joint Multi-Incident Optimizer (POST /api/orchestrate/joint)
+              const jointRes = await requestJointOrchestration({
+                incidents: simIncidents,
+                warehouses: curWarehouses,
+                vehicles: curVehicles,
+                blockedCorridors: curBlocked,
+                reoptimizationTrigger: sim.roadBlockedTriggered
+                  ? 'road_blockage'
+                  : 'initial_joint_wave',
+              });
 
-                if (backendRes.ok && backendRes.data.assignments.length > 0) {
-                  setBackendMode('fastapi');
-                  const firstAssign = backendRes.data.assignments[0];
-                  const delId = `del-sim-${newDeliveries.length + 1}-${Date.now()
-                    .toString()
-                    .slice(-3)}`;
-                  newDeliveries.push({
-                    id: delId,
-                    incidentId: simInc.id,
-                    warehouseId: firstAssign.warehouseId,
-                    vehicleId: firstAssign.vehicleId,
-                    originName: firstAssign.warehouseName,
-                    destinationName: simInc.locationName,
-                    route: firstAssign.routeResult.route,
-                    progressPct: 6,
-                    etaMinutes: firstAssign.etaMinutes,
-                    status: 'in_transit',
-                    cargo: firstAssign.cargo,
-                    distanceKm: firstAssign.routeResult.distanceKm,
-                  });
-                  assignedVehMap[firstAssign.vehicleId] = {
-                    delId,
-                    pos: firstAssign.routeResult.route[0],
-                  };
-                  const idx = availablePool.findIndex((v) => v.id === firstAssign.vehicleId);
-                  if (idx >= 0) {
-                    availablePool[idx] = { ...availablePool[idx], status: 'en_route' };
+              if (jointRes.ok) {
+                setBackendMode('fastapi');
+                setJointPlans(jointRes.data.plans);
+
+                const whMap = new Map(
+                  jointRes.data.updatedWarehouses.map((w) => [w.id, w.inventory])
+                );
+                setWarehouses((prev) =>
+                  prev.map((w) => (whMap.has(w.id) ? { ...w, inventory: whMap.get(w.id)! } : w))
+                );
+
+                for (const plan of jointRes.data.plans) {
+                  for (const assign of plan.assignments) {
+                    const delId = `del-sim-${newDeliveries.length + 1}-${Date.now()
+                      .toString()
+                      .slice(-3)}`;
+                    newDeliveries.push({
+                      id: delId,
+                      incidentId: plan.incidentId,
+                      warehouseId: assign.warehouseId,
+                      vehicleId: assign.vehicleId,
+                      originName: assign.warehouseName,
+                      destinationName:
+                        simIncidents.find((s) => s.id === plan.incidentId)?.locationName ||
+                        plan.title,
+                      route: assign.routeResult.route,
+                      progressPct: 6,
+                      etaMinutes: assign.etaMinutes,
+                      status: 'in_transit',
+                      cargo: assign.cargo,
+                      distanceKm: assign.routeResult.distanceKm,
+                    });
+                    assignedVehMap[assign.vehicleId] = {
+                      delId,
+                      pos: assign.routeResult.route[0],
+                    };
                   }
                   pushExplanation({
-                    agentId: 'fleet',
-                    agentName: 'Fleet Management Agent (FastAPI)',
-                    decision: `${firstAssign.callsign} → ${simInc.locationName} (${firstAssign.capacityUtilPct}% payload)`,
-                    rationale: firstAssign.explanation,
+                    agentId: 'orchestrator',
+                    agentName: `Joint Optimizer (Rank #${plan.priorityRank})`,
+                    decision: `${plan.title} · ${plan.assignments.length} unit(s)`,
+                    rationale: `${plan.priorityRationale} Unmet water: ${plan.unmetDemand.water}L.`,
                     source: 'deterministic',
                   });
+                }
 
-                  if (backendRes.data.weather && newDeliveries.length === 1) {
-                    const wx = backendRes.data.weather;
-                    pushExplanation({
-                      agentId: 'detection',
-                      agentName: 'Weather Telemetry (Open-Meteo)',
-                      decision: `${wx.condition} · ${wx.temperatureC}°C · Wind ${wx.windSpeedKmh} km/h`,
-                      rationale: `Precipitation ${wx.precipitationMm} mm (${wx.source}). ${wx.attribution}`,
-                      source: 'deterministic',
-                    });
-                  }
-                  if (backendRes.data.aiAdvisory && newDeliveries.length === 1) {
-                    const ai = backendRes.data.aiAdvisory;
-                    pushExplanation({
-                      agentId: 'orchestrator',
-                      agentName: 'Master Orchestrator (AI Advisory)',
-                      decision: `Priority ${ai.analysis.priorityScore}/100 · Prefer ${ai.analysis.preferredVehicleType.replace('_', ' ')}`,
-                      rationale: ai.analysis.rationale,
-                      source: ai.source === 'gemini' ? 'gemini' : 'deterministic',
-                    });
-                  }
-                } else {
-                  usedOfflineFallback = true;
+                for (const dec of jointRes.data.decisions) {
+                  pushExplanation({
+                    agentId: 'orchestrator',
+                    agentName: dec.agentName,
+                    decision: dec.decision,
+                    rationale: dec.rationale,
+                    source: dec.source,
+                  });
+                }
+              } else {
+                usedOfflineFallback = true;
+                const availablePool = [...curVehicles];
+                const warehousePool = curWarehouses.map((w) => ({
+                  ...w,
+                  inventory: { ...w.inventory },
+                }));
+
+                for (const simInc of simIncidents) {
                   const orch = await orchestrateDisasterResponse({
                     incident: simInc,
-                    warehouses: curWarehouses,
+                    warehouses: warehousePool,
                     shelters: curShelters,
                     vehicles: availablePool,
                     blockedCorridors: curBlocked,
@@ -1112,6 +1124,27 @@ export const ResqnetProvider: React.FC<{ children: React.ReactNode }> = ({ child
                     const idx = availablePool.findIndex((v) => v.id === firstAssign.vehicleId);
                     if (idx >= 0) {
                       availablePool[idx] = { ...availablePool[idx], status: 'en_route' };
+                    }
+                    const whIdx = warehousePool.findIndex((w) => w.id === firstAssign.warehouseId);
+                    if (whIdx >= 0) {
+                      warehousePool[whIdx].inventory = {
+                        food: Math.max(
+                          0,
+                          warehousePool[whIdx].inventory.food - firstAssign.cargo.food
+                        ),
+                        water: Math.max(
+                          0,
+                          warehousePool[whIdx].inventory.water - firstAssign.cargo.water
+                        ),
+                        medical: Math.max(
+                          0,
+                          warehousePool[whIdx].inventory.medical - firstAssign.cargo.medical
+                        ),
+                        blankets: Math.max(
+                          0,
+                          warehousePool[whIdx].inventory.blankets - firstAssign.cargo.blankets
+                        ),
+                      };
                     }
                     pushExplanation({
                       agentId: 'fleet',
@@ -1252,6 +1285,7 @@ export const ResqnetProvider: React.FC<{ children: React.ReactNode }> = ({ child
         blockedCorridors,
         decisionExplanations,
         pendingApprovals,
+        jointPlans,
         simulation,
         backendMode,
         startSimulation,

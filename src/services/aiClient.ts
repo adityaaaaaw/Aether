@@ -191,6 +191,111 @@ export async function requestBackendOrchestration(params: {
   }
 }
 
+export interface JointIncidentPlan {
+  incidentId: string;
+  title: string;
+  assessedSeverity: SeverityLevel;
+  priorityScore: number;
+  priorityRank: number;
+  priorityRationale: string;
+  requirements: ReliefRequirement;
+  allocated: ReliefRequirement;
+  unmetDemand: ReliefRequirement;
+  assignments: BackendOrchestrateResponse['assignments'];
+  constraintsApplied: string[];
+}
+
+export interface JointOrchestrateResponse {
+  plans: JointIncidentPlan[];
+  updatedWarehouses: Array<{
+    id: string;
+    name: string;
+    coordinates: LatLng;
+    inventory: ReliefRequirement;
+  }>;
+  updatedVehicles: Array<{
+    id: string;
+    callsign: string;
+    type: 'amphibious' | 'drone' | 'cargo_truck' | 'medical_heli';
+    status: 'available' | 'en_route' | 'delivering' | 'returning';
+    coordinates: LatLng;
+    capacityKg: number;
+    speedKmh: number;
+  }>;
+  totalUnmetDemand: ReliefRequirement;
+  reoptimized: boolean;
+  reoptimizationReason: string | null;
+  preservedDeliveryIds: string[];
+  messages: BackendOrchestrateResponse['messages'];
+  decisions: BackendOrchestrateResponse['decisions'];
+  persistedTo: 'firestore' | 'local-json';
+}
+
+export async function requestJointOrchestration(params: {
+  incidents: Incident[];
+  warehouses: Warehouse[];
+  vehicles: Vehicle[];
+  blockedCorridors: BlockedCorridor[];
+  reoptimizationTrigger?: string;
+}): Promise<{ ok: true; data: JointOrchestrateResponse } | { ok: false; reason: string }> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7500);
+
+    const res = await fetch(`${API_BASE}/api/orchestrate/joint`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        incidents: params.incidents.map((inc) => ({
+          id: inc.id,
+          title: inc.title,
+          locationName: inc.locationName,
+          type: inc.type,
+          severity: inc.severity,
+          affectedPopulation: inc.affectedPopulation,
+          coordinates: inc.coordinates,
+          description: inc.description,
+        })),
+        warehouses: params.warehouses.map((w) => ({
+          id: w.id,
+          name: w.name,
+          coordinates: w.coordinates,
+          inventory: w.inventory,
+        })),
+        vehicles: params.vehicles.map((v) => ({
+          id: v.id,
+          callsign: v.callsign,
+          type: v.type,
+          status: v.status,
+          coordinates: v.coordinates,
+          capacityKg: v.capacityKg,
+          speedKmh: v.speedKmh,
+        })),
+        blockedCorridors: params.blockedCorridors.map((b) => ({
+          id: b.id,
+          name: b.name,
+          coordinates: b.coordinates,
+          radiusMeters: b.radiusMeters,
+          active: b.active,
+        })),
+        routingProvider: 'astar',
+        reoptimizationTrigger: params.reoptimizationTrigger,
+        includeWeather: false,
+      }),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+
+    if (!res.ok) {
+      return { ok: false, reason: `FastAPI returned HTTP ${res.status}` };
+    }
+    const data = (await res.json()) as JointOrchestrateResponse;
+    return { ok: true, data };
+  } catch {
+    return { ok: false, reason: 'FastAPI backend unreachable' };
+  }
+}
+
 export async function requestBackendRoute(params: {
   origin: LatLng;
   destination: LatLng;
