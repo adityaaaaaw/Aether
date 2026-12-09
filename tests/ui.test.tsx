@@ -44,7 +44,6 @@ describe('AETHER Frontend Critical Workflow Interactions', () => {
     fireEvent.click(dispatchButtons[0]);
 
     await waitFor(() => {
-      // Offline fallback updates incident to responding without crashing
       expect(screen.getByText(/Estuary Tidal Surge/i)).toBeInTheDocument();
     });
   });
