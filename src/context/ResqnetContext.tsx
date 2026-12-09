@@ -12,12 +12,24 @@ import {
   SCENARIO_PRESETS,
 } from '../data/mockData';
 import {
-  orchestrateDisasterResponse,
   runDeliveryMonitoringAgent,
   runFleetManagementAgent,
   runResourceDiscoveryAgent,
 } from '../engine/agents';
 import { buildSafeRoute, clearRouteCache, interpolateRoute } from '../engine/geo';
+import {
+  applyCompletedDeliveriesToIncidents,
+  applyDeliveryUpdatesToVehicles,
+  buildDeliveryFromBackendAssignment,
+  buildDeliveryFromLocalAssignment,
+  computeRemainingNeed,
+  deductWarehouseInventory,
+  executeOfflineWaveDispatch,
+  mapPersistedDecisions,
+  mapPersistedIncidents,
+  nowSecLabel,
+  nowTimeLabel,
+} from '../engine/stateHelpers';
 import {
   fetchPersistedState,
   requestBackendOrchestration,
@@ -46,18 +58,6 @@ import type {
   Warehouse,
 } from '../types/resqnet';
 import { ResqnetContext, type CreateIncidentInput } from './useResqnet';
-
-function nowTimeLabel(): string {
-  return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-}
-
-function nowSecLabel(): string {
-  return new Date().toLocaleTimeString([], {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  });
-}
 
 export const ResqnetProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [incidents, setIncidents] = useState<Incident[]>(INITIAL_INCIDENTS);
@@ -135,39 +135,10 @@ export const ResqnetProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
       setBackendMode('fastapi');
       if (persisted.decisions && persisted.decisions.length > 0) {
-        setDecisionExplanations(
-          persisted.decisions.slice(0, 12).map((d) => ({
-            id: d.id,
-            agentId: (d.agentId as AgentId | 'orchestrator') || 'orchestrator',
-            agentName: d.agentName,
-            decision: d.decision,
-            rationale: d.rationale,
-            timestamp: d.timestamp,
-            source: d.source,
-          }))
-        );
+        setDecisionExplanations(mapPersistedDecisions(persisted.decisions));
       }
       if (persisted.incidents && persisted.incidents.length > 0) {
-        setIncidents((prev) => {
-          const existingIds = new Set(prev.map((i) => i.id));
-          const recovered = persisted.incidents
-            .filter((p) => p.id && !existingIds.has(p.id))
-            .map((p) => ({
-              ...p,
-              status: p.status || ('responding' as const),
-              reportedAt: p.reportedAt || 'Recovered',
-              requirements: p.requirements || {
-                food: Math.round((p.affectedPopulation || 500) * 0.65),
-                water: Math.round((p.affectedPopulation || 500) * 2.0),
-                medical: Math.round((p.affectedPopulation || 500) * 0.1),
-                blankets: Math.round((p.affectedPopulation || 500) * 0.45),
-              },
-              fulfilled: p.fulfilled || { food: 0, water: 0, medical: 0, blankets: 0 },
-              isSimulated: true,
-              description: p.description || 'Recovered from FastAPI operational persistence.',
-            }));
-          return recovered.length > 0 ? [...recovered, ...prev] : prev;
-        });
+        setIncidents((prev) => mapPersistedIncidents(persisted.incidents!, prev));
       }
     });
     return () => {
@@ -385,13 +356,11 @@ export const ResqnetProvider: React.FC<{ children: React.ReactNode }> = ({ child
         blockedCorridors: stateRef.current.blockedCorridors,
       });
 
-      const newRoute = backendRoute
-        ? backendRoute.route
-        : buildSafeRoute(backupVeh.coordinates, dest, stateRef.current.blockedCorridors).route;
-      const newDist = backendRoute
-        ? backendRoute.distanceKm
-        : buildSafeRoute(backupVeh.coordinates, dest, stateRef.current.blockedCorridors)
-            .distanceKm;
+      const fallbackRoute = backendRoute
+        ? null
+        : buildSafeRoute(backupVeh.coordinates, dest, stateRef.current.blockedCorridors);
+      const newRoute = backendRoute ? backendRoute.route : fallbackRoute!.route;
+      const newDist = backendRoute ? backendRoute.distanceKm : fallbackRoute!.distanceKm;
 
       if (backendRoute) {
         setBackendMode('fastapi');
@@ -485,20 +454,12 @@ export const ResqnetProvider: React.FC<{ children: React.ReactNode }> = ({ child
           if (backendRes.ok && backendRes.data.assignments.length > 0) {
             setBackendMode('fastapi');
             const primary = backendRes.data.assignments[0];
-            const newDelivery: Delivery = {
-              id: `del-${Date.now().toString().slice(-4)}`,
-              incidentId: targetIncident.id,
-              warehouseId: primary.warehouseId,
-              vehicleId: primary.vehicleId,
-              originName: primary.warehouseName,
-              destinationName: targetIncident.locationName,
-              route: primary.routeResult.route,
-              progressPct: 4,
-              etaMinutes: primary.etaMinutes,
-              status: 'in_transit',
-              cargo: primary.cargo,
-              distanceKm: primary.routeResult.distanceKm,
-            };
+            const newDelivery = buildDeliveryFromBackendAssignment(
+              `del-${Date.now().toString().slice(-4)}`,
+              targetIncident.id,
+              targetIncident.locationName,
+              primary
+            );
 
             setDeliveries((prev) => [newDelivery, ...prev]);
             setVehicles((prev) =>
@@ -514,19 +475,7 @@ export const ResqnetProvider: React.FC<{ children: React.ReactNode }> = ({ child
               )
             );
             setWarehouses((prev) =>
-              prev.map((w) =>
-                w.id === primary.warehouseId
-                  ? {
-                      ...w,
-                      inventory: {
-                        food: Math.max(0, w.inventory.food - primary.cargo.food),
-                        water: Math.max(0, w.inventory.water - primary.cargo.water),
-                        medical: Math.max(0, w.inventory.medical - primary.cargo.medical),
-                        blankets: Math.max(0, w.inventory.blankets - primary.cargo.blankets),
-                      },
-                    }
-                  : w
-              )
+              deductWarehouseInventory(prev, primary.warehouseId, primary.cargo)
             );
             setIncidents((prev) =>
               prev.map((inc) =>
@@ -561,21 +510,7 @@ export const ResqnetProvider: React.FC<{ children: React.ReactNode }> = ({ child
           }
 
           // Local deterministic fallback
-          const remainingNeed = {
-            food: Math.max(100, targetIncident.requirements.food - targetIncident.fulfilled.food),
-            water: Math.max(
-              300,
-              targetIncident.requirements.water - targetIncident.fulfilled.water
-            ),
-            medical: Math.max(
-              20,
-              targetIncident.requirements.medical - targetIncident.fulfilled.medical
-            ),
-            blankets: Math.max(
-              80,
-              targetIncident.requirements.blankets - targetIncident.fulfilled.blankets
-            ),
-          };
+          const remainingNeed = computeRemainingNeed(targetIncident);
 
           const discovery = runResourceDiscoveryAgent(
             targetIncident,
@@ -602,20 +537,11 @@ export const ResqnetProvider: React.FC<{ children: React.ReactNode }> = ({ child
           }
 
           const primary = fleet.assignments[0];
-          const newDelivery: Delivery = {
-            id: `del-${Date.now().toString().slice(-4)}`,
-            incidentId: targetIncident.id,
-            warehouseId: primary.warehouseId,
-            vehicleId: primary.vehicleId,
-            originName: primary.warehouseName,
-            destinationName: targetIncident.locationName,
-            route: primary.route,
-            progressPct: 4,
-            etaMinutes: primary.etaMinutes,
-            status: 'in_transit',
-            cargo: primary.cargo,
-            distanceKm: primary.distanceKm,
-          };
+          const newDelivery = buildDeliveryFromLocalAssignment(
+            `del-${Date.now().toString().slice(-4)}`,
+            targetIncident,
+            primary
+          );
 
           setDeliveries((prev) => [newDelivery, ...prev]);
           setVehicles((prev) =>
@@ -887,60 +813,12 @@ export const ResqnetProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
           setDeliveries(monitor.updatedDeliveries);
           setVehicles((prevVeh) =>
-            prevVeh.map((v) => {
-              const del = monitor.updatedDeliveries.find((d) => d.id === v.assignedDeliveryId);
-              if (!del) return v;
-              const pos = interpolateRoute(del.route, del.progressPct);
-              if (del.status === 'delivered') {
-                return {
-                  ...v,
-                  coordinates: pos,
-                  status: 'available',
-                  assignedDeliveryId: undefined,
-                };
-              }
-              return {
-                ...v,
-                coordinates: pos,
-                status: del.progressPct > 85 ? 'delivering' : 'en_route',
-              };
-            })
+            applyDeliveryUpdatesToVehicles(prevVeh, monitor.updatedDeliveries)
           );
 
           if (monitor.completedDeliveries.length > 0) {
             setIncidents((prevInc) =>
-              prevInc.map((inc) => {
-                const matching = monitor.completedDeliveries.filter(
-                  (d) => d.incidentId === inc.id
-                );
-                if (matching.length === 0) return inc;
-                const added = matching.reduce(
-                  (acc, d) => ({
-                    food: acc.food + d.cargo.food,
-                    water: acc.water + d.cargo.water,
-                    medical: acc.medical + d.cargo.medical,
-                    blankets: acc.blankets + d.cargo.blankets,
-                  }),
-                  { food: 0, water: 0, medical: 0, blankets: 0 }
-                );
-                const nextFulfilled = {
-                  food: Math.min(inc.requirements.food, inc.fulfilled.food + added.food),
-                  water: Math.min(inc.requirements.water, inc.fulfilled.water + added.water),
-                  medical: Math.min(inc.requirements.medical, inc.fulfilled.medical + added.medical),
-                  blankets: Math.min(
-                    inc.requirements.blankets,
-                    inc.fulfilled.blankets + added.blankets
-                  ),
-                };
-                const allMet =
-                  nextFulfilled.food >= inc.requirements.food * 0.7 &&
-                  nextFulfilled.water >= inc.requirements.water * 0.7;
-                return {
-                  ...inc,
-                  fulfilled: nextFulfilled,
-                  status: allMet ? 'contained' : 'responding',
-                };
-              })
+              applyCompletedDeliveriesToIncidents(prevInc, monitor.completedDeliveries)
             );
 
             monitor.completedDeliveries.forEach((d) => {
@@ -1038,26 +916,15 @@ export const ResqnetProvider: React.FC<{ children: React.ReactNode }> = ({ child
                 );
 
                 for (const plan of jointRes.data.plans) {
+                  const destName =
+                    simIncidents.find((s) => s.id === plan.incidentId)?.locationName || plan.title;
                   for (const assign of plan.assignments) {
                     const delId = `del-sim-${newDeliveries.length + 1}-${Date.now()
                       .toString()
                       .slice(-3)}`;
-                    newDeliveries.push({
-                      id: delId,
-                      incidentId: plan.incidentId,
-                      warehouseId: assign.warehouseId,
-                      vehicleId: assign.vehicleId,
-                      originName: assign.warehouseName,
-                      destinationName:
-                        simIncidents.find((s) => s.id === plan.incidentId)?.locationName ||
-                        plan.title,
-                      route: assign.routeResult.route,
-                      progressPct: 6,
-                      etaMinutes: assign.etaMinutes,
-                      status: 'in_transit',
-                      cargo: assign.cargo,
-                      distanceKm: assign.routeResult.distanceKm,
-                    });
+                    newDeliveries.push(
+                      buildDeliveryFromBackendAssignment(delId, plan.incidentId, destName, assign, 6)
+                    );
                     assignedVehMap[assign.vehicleId] = {
                       delId,
                       pos: assign.routeResult.route[0],
@@ -1083,78 +950,16 @@ export const ResqnetProvider: React.FC<{ children: React.ReactNode }> = ({ child
                 }
               } else {
                 usedOfflineFallback = true;
-                const availablePool = [...curVehicles];
-                const warehousePool = curWarehouses.map((w) => ({
-                  ...w,
-                  inventory: { ...w.inventory },
-                }));
-
-                for (const simInc of simIncidents) {
-                  const orch = await orchestrateDisasterResponse({
-                    incident: simInc,
-                    warehouses: warehousePool,
-                    shelters: curShelters,
-                    vehicles: availablePool,
-                    blockedCorridors: curBlocked,
-                  });
-
-                  const firstAssign = orch.fleet.assignments[0];
-                  if (firstAssign) {
-                    const delId = `del-sim-${newDeliveries.length + 1}-${Date.now()
-                      .toString()
-                      .slice(-3)}`;
-                    newDeliveries.push({
-                      id: delId,
-                      incidentId: simInc.id,
-                      warehouseId: firstAssign.warehouseId,
-                      vehicleId: firstAssign.vehicleId,
-                      originName: firstAssign.warehouseName,
-                      destinationName: simInc.locationName,
-                      route: firstAssign.route,
-                      progressPct: 6,
-                      etaMinutes: firstAssign.etaMinutes,
-                      status: 'in_transit',
-                      cargo: firstAssign.cargo,
-                      distanceKm: firstAssign.distanceKm,
-                    });
-                    assignedVehMap[firstAssign.vehicleId] = {
-                      delId,
-                      pos: firstAssign.route[0],
-                    };
-                    const idx = availablePool.findIndex((v) => v.id === firstAssign.vehicleId);
-                    if (idx >= 0) {
-                      availablePool[idx] = { ...availablePool[idx], status: 'en_route' };
-                    }
-                    const whIdx = warehousePool.findIndex((w) => w.id === firstAssign.warehouseId);
-                    if (whIdx >= 0) {
-                      warehousePool[whIdx].inventory = {
-                        food: Math.max(
-                          0,
-                          warehousePool[whIdx].inventory.food - firstAssign.cargo.food
-                        ),
-                        water: Math.max(
-                          0,
-                          warehousePool[whIdx].inventory.water - firstAssign.cargo.water
-                        ),
-                        medical: Math.max(
-                          0,
-                          warehousePool[whIdx].inventory.medical - firstAssign.cargo.medical
-                        ),
-                        blankets: Math.max(
-                          0,
-                          warehousePool[whIdx].inventory.blankets - firstAssign.cargo.blankets
-                        ),
-                      };
-                    }
-                    pushExplanation({
-                      agentId: 'fleet',
-                      agentName: 'Fleet Management Agent (Offline Fallback)',
-                      decision: `${firstAssign.callsign} → ${simInc.locationName}`,
-                      rationale: firstAssign.explanation,
-                      source: 'deterministic',
-                    });
-                  }
-                }
+                const offlineResult = await executeOfflineWaveDispatch(
+                  simIncidents,
+                  curWarehouses,
+                  curShelters,
+                  curVehicles,
+                  curBlocked
+                );
+                newDeliveries.push(...offlineResult.newDeliveries);
+                Object.assign(assignedVehMap, offlineResult.assignedVehMap);
+                offlineResult.explanations.forEach((exp) => pushExplanation(exp));
               }
 
               if (usedOfflineFallback) {
